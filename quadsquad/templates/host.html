@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}} — QuadSquad host</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="page-host" data-code="{{code}}">
+
+<header class="host__bar">
+  <div class="host__title" id="title-text">{{title}}</div>
+  <div class="host__bar-right">
+    <span class="pill" id="status-pill">Waiting</span>
+    <button class="btn btn--ghost" id="settings-btn" type="button">Edit</button>
+    <button class="btn" id="reset-btn" type="button">Reset</button>
+    <button class="btn btn--primary" id="reveal-btn" type="button">Reveal</button>
+  </div>
+</header>
+
+<main class="host">
+  <section class="host__chart-wrap">
+    <div class="chart" id="chart" data-mode="host"></div>
+  </section>
+
+  <aside class="host__sidebar">
+    <div class="join-panel" id="join-panel">
+      <div class="join-panel__label">Join on your phone</div>
+      <div class="join-panel__url" id="join-url">…</div>
+      <div class="join-panel__code">
+        <span>Code</span>
+        <strong>{{code}}</strong>
+      </div>
+      <div class="join-panel__qr" id="qr"></div>
+    </div>
+    <div class="placements">
+      <div class="placements__count"><span id="entry-count">0</span> placements</div>
+      <ul class="placements__list" id="submitter-list"></ul>
+    </div>
+  </aside>
+</main>
+
+<dialog class="modal" id="settings-modal">
+  <form method="dialog" class="form">
+    <h2>Edit game</h2>
+    <label class="field"><span>Title</span>
+      <input name="title" maxlength="80" id="m-title">
+    </label>
+    <fieldset class="axis-fieldset">
+      <legend>Horizontal axis</legend>
+      <div class="axis-pair">
+        <label class="field"><span>Left</span><input name="x_left" id="m-xl" maxlength="30"></label>
+        <label class="field"><span>Right</span><input name="x_right" id="m-xr" maxlength="30"></label>
+      </div>
+    </fieldset>
+    <fieldset class="axis-fieldset">
+      <legend>Vertical axis</legend>
+      <div class="axis-pair">
+        <label class="field"><span>Top</span><input name="y_top" id="m-yt" maxlength="30"></label>
+        <label class="field"><span>Bottom</span><input name="y_bottom" id="m-yb" maxlength="30"></label>
+      </div>
+    </fieldset>
+    <div class="modal__actions">
+      <button value="cancel" class="btn">Cancel</button>
+      <button id="m-save" value="save" class="btn btn--primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="/static/chart.js"></script>
+<script src="/static/qrcode.js"></script>
+<script>
+(() => {
+  const code = document.body.dataset.code;
+  const tokenFromHash = (location.hash.match(/t=([^&]+)/) || [])[1];
+  let hostToken = '';
+  try {
+    if (tokenFromHash) {
+      hostToken = decodeURIComponent(tokenFromHash);
+      localStorage.setItem('qs:host:' + code, hostToken);
+      history.replaceState(null, '', location.pathname);
+    } else {
+      hostToken = localStorage.getItem('qs:host:' + code) || '';
+    }
+  } catch (_) {}
+
+  const headers = () => {
+    const h = {'Content-Type': 'application/json'};
+    if (hostToken) h['X-Host-Token'] = hostToken;
+    return h;
+  };
+
+  const chart = QuadSquadChart.create(document.getElementById('chart'), { mode: 'host' });
+
+  const joinUrl = `${location.origin}/play/${code}`;
+  document.getElementById('join-url').textContent = joinUrl.replace(/^https?:\/\//, '');
+  QuadSquadQR.render(document.getElementById('qr'), joinUrl);
+
+  const statusPill = document.getElementById('status-pill');
+  const entryCount = document.getElementById('entry-count');
+  const submitterList = document.getElementById('submitter-list');
+  const titleText = document.getElementById('title-text');
+  const joinPanel = document.getElementById('join-panel');
+  const revealBtn = document.getElementById('reveal-btn');
+
+  let lastState = null;
+  let lastRevealed = false;
+
+  const refresh = async () => {
+    const r = await fetch(`/api/games/${code}/state`, { headers: headers() });
+    if (!r.ok) return;
+    const s = await r.json();
+    lastState = s;
+
+    titleText.textContent = s.title;
+    chart.setLabels(s);
+    entryCount.textContent = s.entry_count;
+
+    submitterList.innerHTML = '';
+    for (const name of s.submitters) {
+      const li = document.createElement('li');
+      li.textContent = name;
+      submitterList.appendChild(li);
+    }
+
+    if (s.revealed) {
+      statusPill.textContent = 'Revealed';
+      statusPill.dataset.kind = 'revealed';
+      revealBtn.textContent = 'Hide';
+      revealBtn.disabled = false;
+      joinPanel.hidden = true;
+      chart.setEntries(s.entries || [], { animate: !lastRevealed });
+    } else {
+      statusPill.textContent = `Collecting · ${s.entry_count}`;
+      statusPill.dataset.kind = 'collecting';
+      revealBtn.textContent = 'Reveal';
+      revealBtn.disabled = s.entry_count === 0;
+      joinPanel.hidden = false;
+      chart.setEntries(s.is_host ? (s.entries || []) : [], { ghost: true });
+    }
+    lastRevealed = s.revealed;
+  };
+
+  revealBtn.addEventListener('click', async () => {
+    if (!lastState) return;
+    const path = lastState.revealed ? 'reset' : 'reveal';
+    if (lastState.revealed) {
+      if (!confirm('Hide and clear all placements?')) return;
+    }
+    await fetch(`/api/games/${code}/${path}`, { method: 'POST', headers: headers() });
+    refresh();
+  });
+
+  document.getElementById('reset-btn').addEventListener('click', async () => {
+    if (!confirm('Clear all placements?')) return;
+    await fetch(`/api/games/${code}/reset`, { method: 'POST', headers: headers() });
+    refresh();
+  });
+
+  const modal = document.getElementById('settings-modal');
+  document.getElementById('settings-btn').addEventListener('click', () => {
+    if (!lastState) return;
+    document.getElementById('m-title').value = lastState.title;
+    document.getElementById('m-xl').value = lastState.x_left;
+    document.getElementById('m-xr').value = lastState.x_right;
+    document.getElementById('m-yt').value = lastState.y_top;
+    document.getElementById('m-yb').value = lastState.y_bottom;
+    modal.showModal();
+  });
+  modal.addEventListener('close', async () => {
+    if (modal.returnValue !== 'save') return;
+    const payload = {
+      title: document.getElementById('m-title').value,
+      x_left: document.getElementById('m-xl').value,
+      x_right: document.getElementById('m-xr').value,
+      y_top: document.getElementById('m-yt').value,
+      y_bottom: document.getElementById('m-yb').value,
+    };
+    await fetch(`/api/games/${code}/labels`, {
+      method: 'POST', headers: headers(), body: JSON.stringify(payload),
+    });
+    refresh();
+  });
+
+  refresh();
+  setInterval(refresh, 1500);
+})();
+</script>
+</body>
+</html>

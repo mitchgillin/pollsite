@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>{{title}} — QuadSquad</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="page-player" data-code="{{code}}">
+
+<header class="player__bar">
+  <span class="player__title">{{title}}</span>
+  <span class="player__code">{{code}}</span>
+</header>
+
+<main class="player">
+  <section class="player__name" id="name-section">
+    <h2>What's your name?</h2>
+    <form id="name-form" class="form">
+      <input name="submitter" maxlength="40" required autocomplete="off"
+             placeholder="Your name" autofocus>
+      <button class="btn btn--primary" type="submit">Continue</button>
+    </form>
+  </section>
+
+  <section class="player__compose" id="compose-section" hidden>
+    <div class="player__hello">
+      Playing as <strong id="hello-name"></strong>
+      <button class="linklike" id="change-name" type="button">change</button>
+    </div>
+
+    <label class="field player__label-field">
+      <span>Who or what are you placing?</span>
+      <input id="entry-label" maxlength="40" autocomplete="off" placeholder="e.g. Alice, this group, my dog…">
+    </label>
+
+    <div class="chart" id="chart" data-mode="player"></div>
+    <p class="hint">Tap the grid, or drag the dot.</p>
+
+    <button class="btn btn--primary btn--big" id="submit-entry" type="button" disabled>
+      Lock it in
+    </button>
+  </section>
+
+  <section class="player__waiting" id="waiting-section" hidden>
+    <h2 id="waiting-title">Locked in!</h2>
+    <p>Waiting for the host to reveal…</p>
+    <div class="player__count">
+      <span id="player-count">0</span> placements so far
+    </div>
+    <button class="btn" id="add-another" type="button">Add another</button>
+    <ul class="my-entries" id="my-entries"></ul>
+  </section>
+
+  <section class="player__revealed" id="revealed-section" hidden>
+    <h2>Revealed!</h2>
+    <div class="chart chart--mini" id="reveal-chart" data-mode="readonly"></div>
+  </section>
+</main>
+
+<script src="/static/chart.js"></script>
+<script>
+(() => {
+  const code = document.body.dataset.code;
+
+  const $ = (id) => document.getElementById(id);
+  const sections = {
+    name: $('name-section'),
+    compose: $('compose-section'),
+    waiting: $('waiting-section'),
+    revealed: $('revealed-section'),
+  };
+  const show = (key) => {
+    for (const [k, el] of Object.entries(sections)) el.hidden = (k !== key);
+  };
+
+  let submitter = '';
+  try { submitter = localStorage.getItem('qs:submitter') || ''; } catch (_) {}
+
+  const composeChart = QuadSquadChart.create($('chart'), { mode: 'player' });
+  const revealChart = QuadSquadChart.create($('reveal-chart'), { mode: 'readonly' });
+
+  const myEntries = [];
+  const myEntriesList = $('my-entries');
+  const renderMyEntries = () => {
+    myEntriesList.innerHTML = '';
+    for (const e of myEntries) {
+      const li = document.createElement('li');
+      const dot = document.createElement('span');
+      dot.className = 'my-entries__dot';
+      dot.style.background = e.color;
+      const label = document.createElement('span');
+      label.textContent = e.label;
+      li.appendChild(dot);
+      li.appendChild(label);
+      myEntriesList.appendChild(li);
+    }
+  };
+
+  const labelInput = $('entry-label');
+  const submitBtn = $('submit-entry');
+  const updateSubmitState = () => {
+    const hasLabel = labelInput.value.trim().length > 0;
+    const hasPos = composeChart.hasPosition();
+    submitBtn.disabled = !(hasLabel && hasPos);
+  };
+  labelInput.addEventListener('input', updateSubmitState);
+  composeChart.onChange(updateSubmitState);
+
+  const goToCompose = () => {
+    $('hello-name').textContent = submitter;
+    labelInput.value = '';
+    composeChart.clearPosition();
+    updateSubmitState();
+    show('compose');
+    setTimeout(() => labelInput.focus(), 50);
+  };
+
+  $('name-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const name = (new FormData(ev.target).get('submitter') || '').toString().trim();
+    if (!name) return;
+    submitter = name;
+    try { localStorage.setItem('qs:submitter', submitter); } catch (_) {}
+    goToCompose();
+  });
+
+  $('change-name').addEventListener('click', () => {
+    show('name');
+  });
+
+  $('add-another').addEventListener('click', goToCompose);
+
+  submitBtn.addEventListener('click', async () => {
+    const pos = composeChart.getPosition();
+    const label = labelInput.value.trim();
+    if (!pos || !label) return;
+    submitBtn.disabled = true;
+    const r = await fetch(`/api/games/${code}/entries`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ label, submitter, x: pos.x, y: pos.y }),
+    });
+    if (!r.ok) {
+      const err = await r.json().catch(() => ({}));
+      if (err.error === 'already_revealed') {
+        await refresh();
+        return;
+      }
+      alert('Could not submit. Try again.');
+      submitBtn.disabled = false;
+      return;
+    }
+    const { entry } = await r.json();
+    myEntries.push(entry);
+    renderMyEntries();
+    show('waiting');
+    refresh();
+  });
+
+  let lastRevealed = false;
+  const refresh = async () => {
+    const r = await fetch(`/api/games/${code}/state`);
+    if (!r.ok) return;
+    const s = await r.json();
+    revealChart.setLabels(s);
+    composeChart.setLabels(s);
+    $('player-count').textContent = s.entry_count;
+
+    if (s.revealed) {
+      revealChart.setEntries(s.entries || [], { animate: !lastRevealed });
+      show('revealed');
+    } else if (lastRevealed) {
+      // host hid/reset → bounce back to compose
+      myEntries.length = 0;
+      renderMyEntries();
+      if (submitter) goToCompose(); else show('name');
+    }
+    lastRevealed = s.revealed;
+  };
+
+  if (submitter) goToCompose(); else show('name');
+  refresh();
+  setInterval(refresh, 2000);
+})();
+</script>
+</body>
+</html>
